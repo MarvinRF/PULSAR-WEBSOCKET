@@ -1,9 +1,14 @@
-import { Logger } from '@nestjs/common';
-import { PatientEventDto, PatientProfile, RiskLevel, AvpuScale } from '../patients/dto/patient-event.dto';
+import { Logger } from "@nestjs/common";
+import {
+  PatientEventDto,
+  PatientProfile,
+  RiskLevel,
+  AvpuScale,
+} from "../patients/dto/patient-event.dto";
 
 /**
  * Parser para converter mensagens textuais do Jason em PatientEventDto
- * 
+ *
  * Formatos suportados:
  * 1. [env] vitais de p8 amostra 1 perfil=unstable HR=121 RR=34 Temp=38.8 SpO2=88 SBP=86 DBP=45 AVPU=u
  * 2. [analyzer] paciente p8 amostra 1 Score=3 risco=high
@@ -20,22 +25,22 @@ export class TextEventParser {
    * Retorna PatientEventDto se conseguir, null se não reconhecer o formato
    */
   parse(text: string): PatientEventDto | null {
-    if (!text || typeof text !== 'string') {
+    if (!text || typeof text !== "string") {
       return null;
     }
 
     const trimmed = text.trim();
-    
+
     // Tenta identificar o tipo de linha
-    if (trimmed.startsWith('[env]')) {
+    if (trimmed.startsWith("[env]")) {
       return this.parseEnvLine(trimmed);
     }
-    
-    if (trimmed.startsWith('[analyzer]')) {
+
+    if (trimmed.startsWith("[analyzer]")) {
       return this.parseAnalyzerLine(trimmed);
     }
-    
-    if (trimmed.startsWith('[notifier]')) {
+
+    if (trimmed.startsWith("[notifier]")) {
       return this.parseNotifierLine(trimmed);
     }
 
@@ -50,7 +55,8 @@ export class TextEventParser {
   private parseEnvLine(line: string): PatientEventDto | null {
     try {
       // Extrair paciente
-      const patientMatch = line.match(/vitais de (\w+)/i) || line.match(/paciente (\w+)/i);
+      const patientMatch =
+        line.match(/vitais de (\w+)/i) || line.match(/paciente (\w+)/i);
       if (!patientMatch) return null;
       const patient = patientMatch[1];
 
@@ -60,7 +66,7 @@ export class TextEventParser {
 
       // Extrair perfil
       const profileMatch = line.match(/perfil=(\w+)/i);
-      const profile = this.normalizeProfile(profileMatch?.[1]);
+      const profile = this.normalizeProfile(profileMatch?.[1] ?? null);
 
       // Extrair sinais vitais usando regex
       const hr = this.extractNumber(line, /HR=(\d+)/i);
@@ -72,10 +78,16 @@ export class TextEventParser {
       const avpu = this.normalizeAvpu(this.extractString(line, /AVPU=(\w)/i));
 
       // Verificar campos obrigatórios
-      if (hr === null || rr === null || temp === null || 
-          spo2 === null || sbp === null || dbp === null) {
+      if (
+        hr === null ||
+        rr === null ||
+        temp === null ||
+        spo2 === null ||
+        sbp === null ||
+        dbp === null
+      ) {
         this.logger.warn(`[ENV] Campos vitais incompletos: ${line}`);
-        
+
         // Armazenar estado parcial para combinar depois
         this.partialEvents.set(patient, {
           patient,
@@ -108,8 +120,11 @@ export class TextEventParser {
         timestamp: new Date().toISOString(),
       };
 
-      this.partialEvents.set(patient, { ...this.partialEvents.get(patient), ...partial });
-      
+      this.partialEvents.set(patient, {
+        ...this.partialEvents.get(patient),
+        ...partial,
+      });
+
       return this.tryComplete(patient);
     } catch (error) {
       this.logger.error(`Erro ao parsear linha [env]: ${error}`);
@@ -171,7 +186,9 @@ export class TextEventParser {
 
       // Extrair mensagem de notificação
       const notificationMatch = line.match(/\] - (.+)$/);
-      const notification = notificationMatch ? notificationMatch[1].trim() : undefined;
+      const notification = notificationMatch
+        ? notificationMatch[1].trim()
+        : undefined;
 
       // Atualizar estado parcial
       const existing = this.partialEvents.get(patient);
@@ -192,25 +209,56 @@ export class TextEventParser {
    */
   private parseFlexibleFormat(line: string): PatientEventDto | null {
     try {
-      const patient = this.extractString(line, /(?:paciente|patient|p)[\s=:]*(\w+)/i);
+      const patient = this.extractString(
+        line,
+        /(?:paciente|patient|p)[\s=:]*(\w+)/i
+      );
       if (!patient) return null;
 
-      const sample = this.extractNumber(line, /(?:amostra|sample)[\s=:]*(\d+)/i) || 1;
-      const profile = this.normalizeProfile(this.extractString(line, /(?:perfil|profile)[\s=:]*(\w+)/i));
+      const sample =
+        this.extractNumber(line, /(?:amostra|sample)[\s=:]*(\d+)/i) || 1;
+      const profile = this.normalizeProfile(
+        this.extractString(line, /(?:perfil|profile)[\s=:]*(\w+)/i)
+      );
       const hr = this.extractNumber(line, /(?:HR|fc|heart)[\s=:]*(\d+)/i);
       const rr = this.extractNumber(line, /(?:RR|fr|resp)[\s=:]*(\d+)/i);
-      const temp = this.extractFloat(line, /(?:Temp|temperatura)[\s=:]*([\d.]+)/i);
+      const temp = this.extractFloat(
+        line,
+        /(?:Temp|temperatura)[\s=:]*([\d.]+)/i
+      );
       const spo2 = this.extractNumber(line, /(?:SpO2|spo2|sat)[\s=:]*(\d+)/i);
-      const sbp = this.extractNumber(line, /(?:SBP|pas|sistolica)[\s=:]*(\d+)/i);
-      const dbp = this.extractNumber(line, /(?:DBP|pad|diastolica)[\s=:]*(\d+)/i);
-      const avpu = this.normalizeAvpu(this.extractString(line, /(?:AVPU|avpu)[\s=:]*(\w)/i));
-      const score = this.extractNumber(line, /(?:Score|score|news)[\s=:]*(\d+)/i);
-      const risk = this.normalizeRisk(this.extractString(line, /(?:risco|risk)[\s=:]*(\w+)/i));
+      const sbp = this.extractNumber(
+        line,
+        /(?:SBP|pas|sistolica)[\s=:]*(\d+)/i
+      );
+      const dbp = this.extractNumber(
+        line,
+        /(?:DBP|pad|diastolica)[\s=:]*(\d+)/i
+      );
+      const avpu = this.normalizeAvpu(
+        this.extractString(line, /(?:AVPU|avpu)[\s=:]*(\w)/i)
+      );
+      const score = this.extractNumber(
+        line,
+        /(?:Score|score|news)[\s=:]*(\d+)/i
+      );
+      const risk = this.normalizeRisk(
+        this.extractString(line, /(?:risco|risk)[\s=:]*(\w+)/i)
+      );
 
       // Se tem todos os campos obrigatórios, retorna
-      if (hr !== null && rr !== null && temp !== null && 
-          spo2 !== null && sbp !== null && dbp !== null &&
-          score !== null && risk && profile && avpu) {
+      if (
+        hr !== null &&
+        rr !== null &&
+        temp !== null &&
+        spo2 !== null &&
+        sbp !== null &&
+        dbp !== null &&
+        score !== null &&
+        risk &&
+        profile &&
+        avpu
+      ) {
         return {
           patient,
           sample,
@@ -260,9 +308,11 @@ export class TextEventParser {
     ) {
       // Limpar estado parcial
       this.partialEvents.delete(patient);
-      
-      this.logger.log(`✅ [PARSER] Evento completo montado para paciente ${patient}`);
-      
+
+      this.logger.log(
+        `✅ [PARSER] Evento completo montado para paciente ${patient}`
+      );
+
       return partial as PatientEventDto;
     }
 
@@ -305,11 +355,11 @@ export class TextEventParser {
    * Normaliza valor de perfil
    */
   private normalizeProfile(value: string | null): PatientProfile {
-    if (!value) return 'stable';
+    if (!value) return "stable";
     const lower = value.toLowerCase();
-    if (lower === 'critical' || lower === 'critico') return 'critical';
-    if (lower === 'unstable' || lower === 'instavel') return 'unstable';
-    return 'stable';
+    if (lower === "critical" || lower === "critico") return "critical";
+    if (lower === "unstable" || lower === "instavel") return "unstable";
+    return "stable";
   }
 
   /**
@@ -318,10 +368,10 @@ export class TextEventParser {
   private normalizeRisk(value: string | null): RiskLevel | null {
     if (!value) return null;
     const lower = value.toLowerCase();
-    if (lower === 'critical' || lower === 'critico') return 'critical';
-    if (lower === 'high' || lower === 'alto') return 'high';
-    if (lower === 'medium' || lower === 'medio') return 'medium';
-    if (lower === 'low' || lower === 'baixo') return 'low';
+    if (lower === "critical" || lower === "critico") return "critical";
+    if (lower === "high" || lower === "alto") return "high";
+    if (lower === "medium" || lower === "medio") return "medium";
+    if (lower === "low" || lower === "baixo") return "low";
     return null;
   }
 
@@ -329,10 +379,10 @@ export class TextEventParser {
    * Normaliza valor AVPU
    */
   private normalizeAvpu(value: string | null): AvpuScale {
-    if (!value) return 'a';
+    if (!value) return "a";
     const lower = value.toLowerCase();
-    if (['a', 'v', 'p', 'u'].includes(lower)) return lower as AvpuScale;
-    return 'a';
+    if (["a", "v", "p", "u"].includes(lower)) return lower as AvpuScale;
+    return "a";
   }
 
   /**
