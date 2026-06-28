@@ -297,14 +297,15 @@ export class PatientHistoryResponseDto {
 /**
  * Tipos de mensagens de broadcast
  */
-export type BroadcastMessageType = 
-  | 'patient_update' 
-  | 'patient_alert' 
-  | 'connection' 
+export type BroadcastMessageType =
+  | 'patient_update'
+  | 'patient_alert'
+  | 'connection'
   | 'history'
   | 'initial_state'
   | 'ping'
-  | 'pong';
+  | 'pong'
+  | 'agent_message';
 
 /**
  * DTO para mensagens de broadcast ao frontend

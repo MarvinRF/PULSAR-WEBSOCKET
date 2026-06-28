@@ -15,6 +15,7 @@ import {
   PatientResponseDto,
   BroadcastMessageDto,
 } from '../patients/dto/patient-event.dto';
+import { AgentMessageResponseDto } from '../agents/dto/agent-message.dto';
 
 /**
  * Metadata para clientes do broadcast
@@ -275,6 +276,19 @@ export class BroadcastGateway
         `🚨 [LIVE] ALERTA broadcast: ${patientData.id} (${patientData.risk})`,
       );
     }
+  }
+
+  /**
+   * Envia uma mensagem genérica de agente (log/alerta/recomendação/etc.)
+   * para todos os clientes conectados no canal de broadcast.
+   */
+  broadcastAgentMessage(message: AgentMessageResponseDto): void {
+    const wrapped = new BroadcastMessageDto('agent_message', message);
+    this.broadcastToAll(wrapped);
+
+    this.logger.debug(
+      `📤 [LIVE] Agent message broadcast: [${message.agent}] (${message.type}) → ${this.clients.size} clientes`,
+    );
   }
 
   /**

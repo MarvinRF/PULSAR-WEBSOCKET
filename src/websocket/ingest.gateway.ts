@@ -13,12 +13,14 @@ import { Server, WebSocket, RawData } from 'ws';
 import { validate } from 'class-validator';
 import { plainToInstance } from 'class-transformer';
 import { PatientsService } from '../patients/patients.service';
-import { 
-  PatientEventDto, 
+import {
+  PatientEventDto,
   PatientResponseDto,
   AckResponseDto,
   ErrorResponseDto,
 } from '../patients/dto/patient-event.dto';
+import { AgentMessageEventDto } from '../agents/dto/agent-message.dto';
+import { AgentsService } from '../agents/agents.service';
 import { BroadcastGateway } from './broadcast.gateway';
 import { RedisService } from '../redis/redis.service';
 import { TextEventParser } from '../utils/text-event-parser';
@@ -82,6 +84,7 @@ export class IngestGateway
 
   constructor(
     private readonly patientsService: PatientsService,
+    private readonly agentsService: AgentsService,
     private readonly broadcastGateway: BroadcastGateway,
     private readonly redisService: RedisService,
   ) {}
@@ -178,41 +181,46 @@ export class IngestGateway
     this.logger.debug(`📨 [INGEST] [${metadata.id}] Raw: ${messageStr.substring(0, 200)}...`);
 
     try {
-      let eventDto: PatientEventDto | null = null;
-
       // Tentar parsear como JSON primeiro
       try {
         const parsed = JSON.parse(messageStr);
-        
+
         // Se tem event/data, extrair data (formato NestJS WebSocket)
         const data = parsed.data || parsed;
-        
-        eventDto = await this.validateAndTransform(data);
+
+        // Roteamento por shape: "patient" => vitais; "agent" => mensagem genérica de agente
+        if (data && typeof data === 'object' && 'agent' in data && !('patient' in data)) {
+          const agentEventDto = await this.validateAndTransformAgentMessage(data);
+          await this.processAgentMessage(client, metadata, agentEventDto);
+          return;
+        }
+
+        const eventDto = await this.validateAndTransform(data);
+        await this.processValidEvent(client, metadata, eventDto);
+        return;
       } catch (jsonError) {
-        // Se não é JSON, tentar parser de texto
+        // Se não é JSON, tentar parser de texto (formato estrito de vitais)
         this.logger.debug(`📝 [INGEST] Tentando parser de texto...`);
-        eventDto = this.textParser.parse(messageStr);
-        
+        let eventDto = this.textParser.parse(messageStr);
+
         if (eventDto) {
-          // Validar o resultado do parser
           eventDto = await this.validateAndTransform(eventDto);
+          await this.processValidEvent(client, metadata, eventDto);
+          return;
         }
       }
 
-      if (!eventDto) {
-        throw new Error('Formato de mensagem não reconhecido (JSON ou texto)');
-      }
-
-      // Processar evento válido
-      await this.processValidEvent(client, metadata, eventDto);
-
+      // Nenhum parser estrito reconheceu a linha: ainda assim ingerimos
+      // como mensagem genérica de agente, para não perder nenhuma saída.
+      const fallbackDto = this.buildFallbackAgentMessage(messageStr);
+      await this.processAgentMessage(client, metadata, fallbackDto);
     } catch (error) {
       this.handleError(client, error, messageStr);
     }
   }
 
   /**
-   * Processa um evento validado
+   * Processa um evento de vitais validado
    */
   private async processValidEvent(
     client: WebSocket,
@@ -239,6 +247,84 @@ export class IngestGateway
       `✅ [INGEST] [${metadata.id}] Processado: ${patientData.id} ` +
       `(sample ${patientData.sample}, total: ${metadata.messageCount})`,
     );
+  }
+
+  /**
+   * Processa uma mensagem genérica de agente (qualquer print/send/alert/etc.)
+   */
+  private async processAgentMessage(
+    client: WebSocket,
+    metadata: ClientMetadata,
+    eventDto: AgentMessageEventDto,
+  ): Promise<void> {
+    metadata.messageCount++;
+
+    const agentMessage = this.agentsService.processEvent(eventDto);
+
+    await this.redisService.publish('agent_message', agentMessage);
+
+    this.broadcastGateway.broadcastAgentMessage(agentMessage);
+
+    const ack = new AckResponseDto(agentMessage.agent, metadata.messageCount);
+    this.sendToClient(client, ack);
+
+    this.logger.log(
+      `✅ [INGEST] [${metadata.id}] Agent message: [${agentMessage.agent}] (${agentMessage.type}) ` +
+      `total: ${metadata.messageCount}`,
+    );
+  }
+
+  /**
+   * Constrói uma mensagem genérica de agente a partir de uma linha de texto
+   * não reconhecida pelos parsers estritos. Extrai um prefixo "[tag]" como
+   * nome do agente quando presente.
+   */
+  private buildFallbackAgentMessage(line: string): AgentMessageEventDto {
+    const tagMatch = line.match(/^\s*\[([^\]]+)\]/);
+    const agent = tagMatch ? tagMatch[1] : 'unknown';
+
+    const dto = new AgentMessageEventDto();
+    dto.agent = agent;
+    dto.type = 'log';
+    dto.content = line.trim();
+    dto.raw = line;
+    dto.timestamp = new Date().toISOString();
+    return dto;
+  }
+
+  /**
+   * Valida e transforma uma mensagem genérica de agente
+   */
+  private async validateAndTransformAgentMessage(
+    data: unknown,
+  ): Promise<AgentMessageEventDto> {
+    const eventDto = plainToInstance(AgentMessageEventDto, data, {
+      enableImplicitConversion: true,
+    });
+
+    const errors = await validate(eventDto, {
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      forbidUnknownValues: true,
+      validationError: {
+        target: false,
+        value: false,
+      },
+    });
+
+    if (errors.length > 0) {
+      const errorDetails = errors.map((e) => {
+        const constraints = Object.values(e.constraints || {});
+        return `${e.property}: ${constraints.join(', ')}`;
+      });
+
+      const error = new Error(`Validação falhou: ${errorDetails.join('; ')}`);
+      (error as any).details = errorDetails;
+      (error as any).code = 'VALIDATION_ERROR';
+      throw error;
+    }
+
+    return eventDto;
   }
 
   /**
